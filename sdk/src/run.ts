@@ -397,6 +397,10 @@ export type RunOptions = {
   onTurnReview?: (review: TurnReview | null) => void
   /** The review's instruction, e.g. `turnReviewPrompt(recentPrompts)`; TURN_REVIEW_PROMPT when absent. */
   turnReviewPrompt?: string
+  /** When set, the turn review runs in a separate, neutral context (fresh
+   *  system prompt, no tools, no inherited agent persona) so a /goal judge
+   *  is not biased toward the work it just produced. */
+  turnReviewSeparateContext?: boolean
   /**
    * The plain model id the agent's `model` stands for when that is a Freebuff
    * catalog handle, which the logs rewrite to "catalog". The review's log
@@ -816,6 +820,7 @@ async function runOnce({
   onCompactionSummary,
   onTurnReview,
   turnReviewPrompt,
+  turnReviewSeparateContext,
   resolvedModel,
   terminalShell,
   hostPlatform,
@@ -1422,6 +1427,7 @@ async function runOnce({
     onCompactionSummary: report(onCompactionSummary),
     onTurnReview: report(onTurnReview),
     turnReviewPrompt,
+    turnReviewSeparateContext,
     resolvedModel,
   }).catch((error) => {
     // A caller's own deadline (`AbortSignal.timeout`) rejects with a

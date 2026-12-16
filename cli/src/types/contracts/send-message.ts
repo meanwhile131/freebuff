@@ -42,4 +42,12 @@ export type SendMessageFn = (params: {
   attachments?: PendingAttachment[]
   sponsored?: SponsoredSend
   wake?: WakeSend
+  /**
+   * A goal-loop continuation: not the user's text, so no bubble and no
+   * draft attachments/bash taken, but with the conversation's own memory
+   * and steering, and counted as a continuation for the runtime. The
+   * goal loop still reviews its turn. Set instead of `wake` (a wake carries
+   * its own anchor and stays out of the goal judge).
+   */
+  goalContinuation?: boolean
 }) => Promise<void>

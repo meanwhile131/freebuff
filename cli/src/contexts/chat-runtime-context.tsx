@@ -50,9 +50,17 @@ import {
 } from '../utils/sponsored-run'
 import {
   applyActiveRunQueuePolicy,
+  getChatEpoch,
   registerActiveRunStopHandler,
   type ActiveRunQueueControls,
 } from '../utils/active-run'
+import {
+  buildGoalContinuationPrompt,
+  decideGoalAfterReview,
+} from '../commands/goal'
+import { resolveCurrentChatDir } from '../utils/run-state-storage'
+
+import type { TurnReview } from '@codebuff/common/constants/turn-review'
 
 import type { MultilineInputHandle } from '../components/multiline-input'
 import type { ElapsedTimeTracker } from '../hooks/use-elapsed-time'
@@ -251,6 +259,112 @@ export const ChatRuntimeProvider = ({
   }, [])
 
   const { validate: validateAgents } = useAgentValidation()
+  // The /goal loop. The judge's verdict arrives through `onGoalTurnReviewed`
+  // (from the review promise inside the SDK run, possibly just after the run
+  // itself returns) or is already captured when the turn settles. Either
+  // path calls `processGoalReview` exactly once for that turn, and only once
+  // the turn has fully settled — chain down, queue free — so a rejection can
+  // hand the next prompt straight back to the agent.
+    const goalTurn = useRef<{
+    epoch: number
+    chatDir: string
+    review: TurnReview | null | undefined
+    settled: boolean
+    processed: boolean
+  } | null>(null)
+  /** Arm (or re-arm) the judge for the turn about to run. A processed slot
+   *  is replaced, so successive user turns and continuations each get
+   *  their own verdict; a slot already holding an unprocessed turn is left
+   *  alone, so a mid-turn callback can't clobber the live turn. */
+  const armGoalTurn = useCallback(() => {
+    const goal = useChatStore.getState().goal
+    if (!goal || goal.status !== 'active') return
+    const turn = goalTurn.current
+    if (turn && !turn.processed) return
+    goalTurn.current = {
+      epoch: getChatEpoch(),
+      chatDir: resolveCurrentChatDir(),
+      review: undefined,
+      settled: false,
+      processed: false,
+    }
+  }, [])
+  const processGoalReview = useCallback(() => {
+    const turn = goalTurn.current
+    if (!turn || turn.processed || !turn.settled || turn.review === undefined)
+      return
+    turn.processed = true
+    const store = useChatStore.getState()
+    const goal = store.goal
+    if (!goal || goal.status !== 'active') return
+    if (turn.epoch !== getChatEpoch()) return
+    if (resolveCurrentChatDir() !== turn.chatDir) return
+    const history =
+      store.runState?.sessionState?.mainAgentState.messageHistory ?? []
+    let toolCalls = 0
+    for (const message of history) {
+      if (message.role === 'tool') toolCalls++
+      else if (message.role === 'assistant')
+        for (const part of message.content)
+          if (part.type === 'tool-call') toolCalls++
+    }
+    const decision = decideGoalAfterReview({
+      goal,
+      review: turn.review,
+      toolUseSinceLastCheck: toolCalls > goal.toolCallsAtLastCheck,
+    })
+    if (decision.outcome === 'ignore') return
+    store.setGoal(decision.goal)
+    store.setMessages((prev) => [
+      ...prev,
+      getSystemMessage(decision.systemMessage),
+    ])
+    if (decision.outcome !== 'continue') return
+    // Hand the rejection back to the agent as a continuation turn. It runs
+    // through the ordinary send path (memory, steering, its own judge
+    // review), but with `goalContinuation` so it takes no user bubble.
+    const nextGoal = useChatStore.getState().goal
+    if (!nextGoal || nextGoal.status !== 'active') return
+    store.setGoal({ ...nextGoal, toolCallsAtLastCheck: toolCalls })
+    goalTurn.current = {
+      epoch: turn.epoch,
+      chatDir: turn.chatDir,
+      review: undefined,
+      settled: false,
+      processed: false,
+    }
+    void sendMessageRef.current?.({
+      content: buildGoalContinuationPrompt({
+        objective: nextGoal.objective,
+        reason: decision.reason,
+        nextStep: decision.nextStep,
+        roundsUsed: decision.goal.roundsUsed,
+      }),
+      agentMode: useChatStore.getState().agentMode,
+      attachments: [],
+      goalContinuation: true,
+    })
+    scrollToLatestRef.current()
+  }, [])
+  const handleGoalTurnReviewed = useCallback(
+    (review: TurnReview | null) => {
+      armGoalTurn()
+      const turn = goalTurn.current
+      if (!turn || turn.processed) return
+      turn.review = review
+      processGoalReview()
+    },
+    [armGoalTurn, processGoalReview],
+  )
+  const handleUserTurnSettled = useCallback(() => {
+    queue.releaseInterruptHold()
+    armGoalTurn()
+    const turn = goalTurn.current
+    if (turn && !turn.processed) {
+      turn.settled = true
+      processGoalReview()
+    }
+  }, [armGoalTurn, processGoalReview, queue])
   const { sendMessage, clearMessages } = useSendMessage({
     inputRef,
     activeSubagentsRef,
@@ -268,7 +382,8 @@ export const ChatRuntimeProvider = ({
     pauseQueue: queue.pauseQueue,
     dropQueuedCopies: queue.dropQueuedCopies,
     onBackgroundWake: queue.addWake,
-    onUserTurnSettled: queue.releaseInterruptHold,
+    onUserTurnSettled: handleUserTurnSettled,
+    onGoalTurnReviewed: handleGoalTurnReviewed,
     continueChat,
     continueChatId,
   })

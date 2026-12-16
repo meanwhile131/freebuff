@@ -16,6 +16,11 @@ import {
   handleProposalsOff,
 } from './ads'
 import { handleDealsCommand } from './deals'
+import {
+  buildGoalKickoffPrompt,
+  formatGoalStatus,
+  parseGoalCommand,
+} from './goal'
 import { handleCopyConversationCommand } from './copy-conversation'
 import { handleExportConversationCommand } from './export-conversation'
 import { handleSetupImport } from './setup-import'
@@ -610,6 +615,111 @@ export const COMMAND_REGISTRY: CommandDefinition[] = [
     },
   }),
   defineCommandWithArgs({
+    name: 'goal',
+    handler: (params, args) => {
+      params.saveToHistory(params.inputValue.trim())
+      clearInput(params)
+      const action = parseGoalCommand(args)
+      if (action.type === 'error') {
+        params.setMessages((prev) => [
+          ...prev,
+          getSystemMessage(action.message),
+        ])
+        return
+      }
+      const store = useChatStore.getState()
+      const goal = store.goal
+      if (action.type === 'status') {
+        params.setMessages((prev) => [
+          ...prev,
+          getSystemMessage(formatGoalStatus(goal)),
+        ])
+        return
+      }
+      if (action.type === 'clear') {
+        if (!goal) {
+          params.setMessages((prev) => [
+            ...prev,
+            getSystemMessage('No goal is set.'),
+          ])
+          return
+        }
+        store.setGoal(null)
+        params.setMessages((prev) => [
+          ...prev,
+          getSystemMessage('Goal cleared.'),
+        ])
+        return
+      }
+      if (action.type === 'pause') {
+        if (!goal) {
+          params.setMessages((prev) => [
+            ...prev,
+            getSystemMessage('No goal is set.'),
+          ])
+          return
+        }
+        if (goal.status === 'active')
+          store.setGoal({ ...goal, status: 'paused' })
+        params.setMessages((prev) => [
+          ...prev,
+          getSystemMessage(`Goal paused: ${goal.objective}\n\nResume with \`/goal resume\`.`),
+        ])
+        return
+      }
+      if (action.type === 'resume') {
+        if (!goal) {
+          params.setMessages((prev) => [
+            ...prev,
+            getSystemMessage('No goal is set. Start one with `/goal <objective>`.'),
+          ])
+          return
+        }
+        if (goal.status === 'complete') {
+          params.setMessages((prev) => [
+            ...prev,
+            getSystemMessage('This goal is already complete. Set a new one with `/goal <objective>`.'),
+          ])
+          return
+        }
+        store.setGoal({
+          ...goal,
+          status: 'active',
+          roundsUsed: 0,
+          stalls: 0,
+          lastReason: null,
+          lastNextStep: null,
+        })
+        params.setMessages((prev) => [
+          ...prev,
+          getSystemMessage(`Goal resumed: ${goal.objective}`),
+        ])
+        params.sendMessage({
+          content: buildGoalKickoffPrompt(goal.objective),
+          agentMode: params.agentMode,
+        })
+        setTimeout(() => params.scrollToLatest(), 0)
+        return
+      }
+      // set: store the objective first so the kickoff turn runs under the
+      // goal judge, then send the kickoff as an ordinary user turn.
+      store.setGoal({
+        objective: action.objective,
+        status: 'active',
+        roundsUsed: 0,
+        stalls: 0,
+        lastReason: null,
+        lastNextStep: null,
+        toolCallsAtLastCheck: 0,
+      })
+      params.sendMessage({
+        content: buildGoalKickoffPrompt(action.objective),
+        agentMode: params.agentMode,
+      })
+      setTimeout(() => params.scrollToLatest(), 0)
+    },
+  }),
+  defineCommand({
     // No `/q` alias: that one already quits the CLI, and a queue editor is not
     // worth the chance of a mis-fired exit.
     name: 'queue',

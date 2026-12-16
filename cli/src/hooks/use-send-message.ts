@@ -7,6 +7,7 @@ import {
   compactOutcome,
   isCloudCompactPrompt,
 } from '@codebuff/common/desktop-cloud/compact'
+import { buildGoalJudgePrompt } from '../commands/goal'
 import { capturePendingAttachments } from '../utils/pending-attachments'
 import { getSystemMessage } from '../utils/message-history'
 import { randomUUID } from 'node:crypto'
@@ -107,6 +108,7 @@ import {
   withCompactionSummary,
 } from '@codebuff/sdk'
 
+import type { TurnReview } from '@codebuff/common/constants/turn-review'
 import type { MessageContent, RunState } from '@codebuff/sdk'
 
 
@@ -145,6 +147,9 @@ interface UseSendMessageOptions {
   /** A turn the user sent ended without being interrupted. Never called for a
    *  sponsored or event turn. */
   onUserTurnSettled?: () => void
+  /** A turn the user (or a goal continuation) sent ended with its goal
+   *  review. The review is null when the judge failed to answer. */
+  onGoalTurnReviewed?: (review: TurnReview | null) => void
   continueChat: boolean
   continueChatId?: string
   /** Dependency injection seam for component-level run lifecycle tests. */
@@ -221,6 +226,7 @@ export const useSendMessage = ({
   dropQueuedCopies,
   onBackgroundWake,
   onUserTurnSettled,
+  onGoalTurnReviewed,
   continueChat,
   continueChatId,
   getClient = getCodebuffClient,
@@ -340,6 +346,7 @@ export const useSendMessage = ({
       attachments,
       sponsored,
       wake,
+      goalContinuation,
     }) => {
       // CRITICAL: Set chain in progress immediately (synchronously) before any async work.
       // This ensures the router can detect that we're busy and queue subsequent messages.
@@ -348,6 +355,12 @@ export const useSendMessage = ({
       isChainInProgressRef.current = true
       updateChainInProgress(true)
       setCanProcessQueue(false)
+
+      // A goal continuation is not prepared as the user's message either:
+      // no bubble, no draft attachments or bash output taken. Unlike a
+      // wake it still counts as a goal turn for the judge, and its anchor
+      // is the rejection notice the loop already posted.
+      const isGoalContinuation = Boolean(goalContinuation) && !sponsored && !wake
 
       // A sponsored turn is paid by the sponsor's grant and never by the
       // user's own source: no BYOK connection, and no Freebuff session.
@@ -502,6 +515,21 @@ export const useSendMessage = ({
       registerActiveRun(runOwnerId, (reason) => {
         if (abortController.signal.aborted) return
 
+        // Esc pauses the goal, like OpenCode's: the user stopped this turn,
+        // so no continuation may follow it. `resume` starts it again.
+        if (reason === 'user-interrupt' && !sponsored && !wake) {
+          const goal = useChatStore.getState().goal
+          if (goal?.status === 'active') {
+            useChatStore.getState().setGoal({ ...goal, status: 'paused' })
+            setMessages((prev) => [
+              ...prev,
+              getSystemMessage(
+                'Goal paused (you interrupted the turn). `/goal resume` continues it; `/goal clear` removes it.',
+              ),
+            ])
+          }
+        }
+
         // Once streaming starts, setupStreamingContext's abort listener owns
         // message/timer cleanup. Preflight cancellation still needs to drop
         // the shared busy UI state synchronously.
@@ -604,6 +632,11 @@ export const useSendMessage = ({
         // attachments and bash output, and attach any image path the log names.
         setMessages((prev) => [...prev, wake.anchor])
         userMessageId = wake.anchor.id
+        messageContent = undefined
+        bashContextForPrompt = undefined
+        finalContent = content
+      } else if (isGoalContinuation) {
+        userMessageId = ''
         messageContent = undefined
         bashContextForPrompt = undefined
         finalContent = content
@@ -956,6 +989,25 @@ export const useSendMessage = ({
               previousRunState: previousRunStateForTurn,
               agentDefinitions,
               eventHandlerState,
+              // The goal judge: only for the user's own turns and goal
+              // continuations, never sponsored/wake/compact turns. The
+              // runtime skips its review for a manual compaction anyway.
+              ...(!wake &&
+              !isCloudCompactPrompt(content) &&
+              useChatStore.getState().goal?.status === 'active'
+                ? {
+                    turnReviewPrompt: buildGoalJudgePrompt(
+                      useChatStore.getState().goal!.objective,
+                    ),
+                    // The goal judge runs in a separate, neutral context so
+                    // it is not biased toward the work it just produced.
+                    turnReviewSeparateContext: true,
+                    onTurnReview: (review: TurnReview | null) => {
+                      if (runChatIsCurrent())
+                        onGoalTurnReviewed?.(review)
+                    },
+                  }
+                : {}),
               observeEvent: (event) => {
                 runFunnel.event(event)
                 runReads.event(event)
@@ -1029,7 +1081,7 @@ export const useSendMessage = ({
                   runChatDir,
                 )
               },
-              promptIsContinuation: wake ? true : undefined,
+              promptIsContinuation: wake || goalContinuation ? true : undefined,
               onBackgroundCommandExit:
                 !shouldUseByok &&
                 onBackgroundWake &&
@@ -1405,6 +1457,7 @@ export const useSendMessage = ({
       dropQueuedCopies,
       onBackgroundWake,
       onUserTurnSettled,
+      onGoalTurnReviewed,
       scrollToLatest,
       setCanProcessQueue,
       setFocusedAgentId,

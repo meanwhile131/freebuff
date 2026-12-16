@@ -29,7 +29,7 @@ function chunkSize(expectedBytes: number): number {
  * is copied out: a piece sized to a wrong guess (compressed size, or the
  * trailer of a multi-member gzip body) is never held past the call.
  */
-function exact(result: Buffer<ArrayBuffer>): Buffer<ArrayBuffer> {
+function exact(result: Buffer): Buffer {
   return result.buffer.byteLength > 2 * result.byteLength + MIN_CHUNK_BYTES
     ? Buffer.from(result)
     : result
@@ -80,7 +80,7 @@ export function gunzipPieceBytes(
 export function gunzipOnePass(
   input: Uint8Array,
   options: { maxOutputLength: number },
-): Promise<Buffer<ArrayBuffer>> {
+): Promise<Buffer> {
   const { maxOutputLength } = options
   return new Promise((resolve, reject) => {
     gunzip(
@@ -102,7 +102,7 @@ export function gunzipOnePass(
 export function gzipOnePass(
   input: Uint8Array,
   options: { level: number },
-): Promise<Buffer<ArrayBuffer>> {
+): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     gzip(
       input,

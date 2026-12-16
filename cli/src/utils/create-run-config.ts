@@ -14,6 +14,7 @@ import {
 import type { PrintModeEvent } from '@codebuff/common/types/print-mode'
 import type { EventHandlerState, StreamChunkEvent } from './sdk-event-handlers'
 import type { Logger } from '@codebuff/common/types/contracts/logger'
+import type { TurnReview } from '@codebuff/common/constants/turn-review'
 import type {
   AgentDefinition,
   BackgroundCommandExit,
@@ -52,6 +53,12 @@ export type CreateRunConfigParams = {
   onBackgroundCommandExit?: (exit: BackgroundCommandExit) => void
   /** See RunOptions.promptIsContinuation. */
   promptIsContinuation?: boolean
+  /** Asks the root model to review the finished turn (see RunOptions.onTurnReview). */
+  onTurnReview?: (review: TurnReview | null) => void
+  /** The review's instruction (see RunOptions.turnReviewPrompt). */
+  turnReviewPrompt?: string
+  /** When set, the turn review runs in a separate, neutral context. */
+  turnReviewSeparateContext?: boolean
   /** Best-effort native analytics observers, independent of UI projection. */
   observeEvent?: (event: PrintModeEvent) => void
   observeChunk?: (event: StreamChunkEvent) => void
@@ -133,6 +140,9 @@ export const createRunConfig = (params: CreateRunConfigParams) => {
     drainSteeringMessages,
     onBackgroundCommandExit,
     promptIsContinuation,
+    onTurnReview,
+    turnReviewPrompt,
+    turnReviewSeparateContext,
   } = params
 
   const handleEvent = createEventHandler(eventHandlerState)
@@ -190,6 +200,9 @@ export const createRunConfig = (params: CreateRunConfigParams) => {
     drainSteeringMessages,
     onBackgroundCommandExit,
     promptIsContinuation,
+    onTurnReview,
+    turnReviewPrompt,
+    turnReviewSeparateContext,
     fileFilter: ((filePath: string) => {
       if (isSensitiveFile(filePath)) return { status: 'blocked' }
       return { status: 'allow' }

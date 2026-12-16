@@ -51,6 +51,28 @@ export type {
 // message-block-store for why the store enables the plugin itself.
 enableMapSet()
 
+/**
+ * The `/goal` objective for this chat (see `commands/goal.ts`). Per chat:
+ * `/new` clears it, and subagents/forks never inherit it, exactly as the
+ * goal judge only ever reviews the root agent's turns.
+ */
+export type ChatGoal = {
+  objective: string
+  status: 'active' | 'paused' | 'blocked' | 'stalled' | 'complete'
+  /** Rejections handed back to the agent since the last resume. */
+  roundsUsed: number
+  /** Consecutive rejections with no new tool use or a repeated reason. */
+  stalls: number
+  /** Normalized reason of the last rejection, for stall detection. */
+  lastReason: string | null
+  lastNextStep: string | null
+  /**
+   * The run's tool-call count when the last kickoff/continuation was sent;
+   * a round with no growth made no tool calls (a stall).
+   */
+  toolCallsAtLastCheck: number
+}
+
 export type ChatStoreState = {
   /** Unique ID for this chat session, regenerated on /new */
   chatSessionId: string
@@ -97,6 +119,8 @@ export type ChatStoreState = {
   pendingAttachments: PendingAttachment[]
   pendingBashMessages: PendingBashMessage[]
   suggestedFollowups: SuggestedFollowupsState | null
+  /** The `/goal` objective, or null when no goal is set in this chat. */
+  goal: ChatGoal | null
   /** Persisted clicked indices per toolCallId */
   clickedFollowupsMap: ClickedFollowupsMap
 }
@@ -189,6 +213,7 @@ type ChatStoreActions = {
   removePendingBashMessage: (id: string) => void
   clearPendingBashMessages: () => void
   setSuggestedFollowups: (state: SuggestedFollowupsState | null) => void
+  setGoal: (goal: ChatGoal | null) => void
   markFollowupClicked: (toolCallId: string, index: number) => void
   reset: () => void
 }
@@ -225,6 +250,7 @@ const initialState: ChatStoreState = {
   pendingAttachments: [],
   pendingBashMessages: [],
   suggestedFollowups: null,
+  goal: null,
   clickedFollowupsMap: new Map<string, Set<number>>(),
 }
 
@@ -507,6 +533,11 @@ export const useChatStore = create<ChatStore>()(
         state.suggestedFollowups = suggestedFollowups
       }),
 
+    setGoal: (goal) =>
+      set((state) => {
+        state.goal = goal ? castDraft(goal) : null
+      }),
+
     markFollowupClicked: (toolCallId: string, index: number) =>
       set((state) => {
         // Store in the persistent map
@@ -553,6 +584,7 @@ export const useChatStore = create<ChatStore>()(
         state.pendingAttachments = []
         state.pendingBashMessages = []
         state.suggestedFollowups = null
+        state.goal = null
         state.clickedFollowupsMap = new Map<string, Set<number>>()
       }),
   })),

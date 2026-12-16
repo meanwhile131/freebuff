@@ -58,6 +58,11 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     description: 'Review code changes',
   },
   {
+    id: 'goal',
+    label: 'goal',
+    description: 'Set a goal verified by a reviewer: /goal <objective>',
+  },
+  {
     id: 'compact',
     label: 'compact',
     description: 'Compact this conversation now: the agent continues from a summary',

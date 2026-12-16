@@ -532,7 +532,7 @@ export function resetGzipRequestBodyRefusalForTests(): void {
   gzipRefusedUntil = 0
 }
 
-async function gzipAsync(input: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+async function gzipAsync(input: Uint8Array): Promise<Uint8Array> {
   const result = await gzipOnePass(input, { level: GZIP_REQUEST_LEVEL })
   return new Uint8Array(result.buffer, result.byteOffset, result.byteLength)
 }

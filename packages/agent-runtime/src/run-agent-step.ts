@@ -85,7 +85,11 @@ import {
 import { getAgentStreamFromTemplate } from './prompt-agent-stream'
 import { capToolResultImages } from './util/tool-images'
 import { capUserImageHistory } from './util/user-images'
-import { reviewTurn } from './turn-review'
+import {
+  GOAL_REVIEWER_SYSTEM_PROMPT,
+  renderReviewTranscript,
+  reviewTurn,
+} from './turn-review'
 import {
   checkTask,
   offersTaskCheckTool,
@@ -316,6 +320,10 @@ export const runAgentStep = async (
     onTurnReview?: (review: TurnReview | null) => void
     /** The review's instruction (`turnReviewPrompt`); TURN_REVIEW_PROMPT when absent. */
     turnReviewPrompt?: string
+    /** When set, the turn review runs in a separate, neutral context (fresh
+     *  system prompt, no tools, no inherited agent persona) so a /goal judge
+     *  is not biased toward the work it just produced. */
+    turnReviewSeparateContext?: boolean
     /** The plain model id behind the agent's catalog handle, for the review's log. */
     resolvedModel?: string
   } & ParamsExcluding<
@@ -2716,11 +2724,35 @@ export async function loopAgentSteps(
 
     // The last response warmed the cache; the host shows what comes back.
     const onTurnReview = params.onTurnReview
+    // A /goal judge runs in a separate, neutral context so it is not biased
+    // toward the work its own model just produced: a fresh reviewer system
+    // prompt, no tools, no inherited agent persona.
+    const separateReviewContext =
+      Boolean(params.turnReviewSeparateContext) ||
+      (params.turnReviewPrompt ?? '').includes(
+        'You are the reviewer for a long-running goal',
+      )
+    const reviewSystem = separateReviewContext
+      ? GOAL_REVIEWER_SYSTEM_PROMPT
+      : system
     const turnReview =
       onTurnReview && !initialAgentState.parentId && !manualCompaction
         ? reviewTurn({
-            history: summaryRequestHistory(currentAgentState.messageHistory),
-            system,
+            history: separateReviewContext
+              ? [
+                  userMessage({
+                    content: [
+                      {
+                        type: 'text',
+                        text: `Conversation transcript (evidence):\n\n${renderReviewTranscript(
+                          summaryRequestHistory(currentAgentState.messageHistory),
+                        )}`,
+                      },
+                    ],
+                  }),
+                ]
+              : summaryRequestHistory(currentAgentState.messageHistory),
+            system: reviewSystem,
             prompt: params.turnReviewPrompt,
             logger,
             runId,
@@ -2740,7 +2772,7 @@ export async function loopAgentSteps(
                 },
                 runId,
                 messages: request.messages,
-                tools,
+                tools: separateReviewContext ? {} : tools,
                 includeCacheControl: supportsCacheControl(agentTemplate.model),
                 maxOutputTokens: request.maxOutputTokens,
                 signal: request.signal,
